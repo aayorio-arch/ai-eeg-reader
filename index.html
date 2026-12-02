@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI EEG Reader</title>
+<style>
+  :root{
+    --bg:#f6f7f9; --panel:#ffffff; --panel-2:#f1f3f6; --ink:#161922; --muted:#636b7a;
+    --line:#dfe3ea; --accent:#3d5afe; --accent-ink:#ffffff;
+    --delta:#7c5cff; --theta:#2f9bd6; --alpha:#17a673; --beta:#e8871e; --gamma:#d6453d;
+    --good:#17a673; --warn:#b4700a; --warn-bg:#fdf3e0; --err:#c0392b; --err-bg:#fdeceb;
+    --radius:14px;
+  }
+  :root:not([data-theme="light"]){ }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#0e1117; --panel:#161a22; --panel-2:#1d222c; --ink:#e8ebf1; --muted:#98a1b2;
+      --line:#2a3140; --accent:#6b84ff; --accent-ink:#0b0e14;
+      --delta:#9b85ff; --theta:#54b6ea; --alpha:#2fcb92; --beta:#f5a94a; --gamma:#f0675d;
+      --good:#2fcb92; --warn:#e0a94a; --warn-bg:#2a2314; --err:#f0675d; --err-bg:#2b1715;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#0e1117; --panel:#161a22; --panel-2:#1d222c; --ink:#e8ebf1; --muted:#98a1b2;
+    --line:#2a3140; --accent:#6b84ff; --accent-ink:#0b0e14;
+    --delta:#9b85ff; --theta:#54b6ea; --alpha:#2fcb92; --beta:#f5a94a; --gamma:#f0675d;
+    --good:#2fcb92; --warn:#e0a94a; --warn-bg:#2a2314; --err:#f0675d; --err-bg:#2b1715;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--bg); color:var(--ink);
+    font:15px/1.55 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    -webkit-font-smoothing:antialiased;
+  }
+  .wrap{max-width:1080px; margin:0 auto; padding:32px 16px 72px}
+  header{margin-bottom:26px}
+  h1{font-size:26px; letter-spacing:-.02em; margin:0 0 6px}
+  .sub{color:var(--muted); margin:0; max-width:62ch}
+  .grid{display:grid; grid-template-columns:1fr 1fr; gap:18px; align-items:start}
+  @media (max-width:860px){ .grid{grid-template-columns:1fr} }
+  .card{background:var(--panel); border:1px solid var(--line); border-radius:var(--radius); padding:18px}
+  .card h2{font-size:13px; text-transform:uppercase; letter-spacing:.08em; color:var(--muted); margin:0 0 14px; font-weight:600}
+  label{display:block; font-size:13px; font-weight:600; margin-bottom:6px}
+  .row{display:flex; gap:12px; flex-wrap:wrap; margin-bottom:14px}
+  .row > div{flex:1; min-width:140px}
+  input,select,textarea{
+    width:100%; background:var(--panel-2); color:var(--ink); border:1px solid var(--line);
+    border-radius:9px; padding:9px 11px; font:inherit;
+  }
+  textarea{min-height:190px; resize:vertical; font:13px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  input:focus,select:focus,textarea:focus{outline:2px solid var(--accent); outline-offset:1px; border-color:transparent}
+  .hint{font-size:12.5px; color:var(--muted); margin:6px 0 0}
+  button{
+    background:var(--accent); color:var(--accent-ink); border:0; border-radius:9px;
+    padding:11px 18px; font:inherit; font-weight:650; cursor:pointer;
+  }
+  button:hover{filter:brightness(1.08)} button:active{transform:translateY(1px)}
+  button:disabled{opacity:.55; cursor:not-allowed; transform:none}
+  button.ghost{background:transparent; color:var(--ink); border:1px solid var(--line); font-weight:550; padding:7px 12px; font-size:13px}
+  .chips{display:flex; gap:7px; flex-wrap:wrap; margin-bottom:12px}
+  .actions{display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:14px}
+  .count{font-size:12.5px; color:var(--muted)}
+
+  .mood{display:flex; gap:16px; align-items:center; margin-bottom:4px}
+  .emoji{font-size:48px; line-height:1}
+  .mood-name{font-size:28px; font-weight:700; letter-spacing:-.02em}
+  .mood-sub{color:var(--muted); font-size:13px}
+  .explain{color:var(--muted); font-size:14px; margin:12px 0 18px}
+
+  .meter{height:8px; background:var(--panel-2); border-radius:99px; overflow:hidden}
+  .meter > i{display:block; height:100%; background:var(--accent); border-radius:99px}
+  .mrow{margin-bottom:12px}
+  .mrow .top{display:flex; justify-content:space-between; font-size:13px; margin-bottom:5px}
+  .mrow .top b{font-weight:600} .mrow .top span{color:var(--muted); font-variant-numeric:tabular-nums}
+
+  table{width:100%; border-collapse:collapse; font-size:13.5px}
+  td{padding:7px 0; border-bottom:1px solid var(--line)}
+  tr:last-child td{border-bottom:0}
+  td:last-child{text-align:right; color:var(--muted); font-variant-numeric:tabular-nums}
+
+  .bandrow{display:grid; grid-template-columns:62px 1fr 56px; gap:10px; align-items:center; margin-bottom:9px; font-size:13px}
+  .bandrow .bar{height:10px; background:var(--panel-2); border-radius:99px; overflow:hidden}
+  .bandrow .bar > i{display:block; height:100%; border-radius:99px}
+  .bandrow .val{text-align:right; color:var(--muted); font-variant-numeric:tabular-nums}
+  .dot{display:inline-block; width:8px; height:8px; border-radius:99px; margin-right:7px; vertical-align:1px}
+
+  .note{border-radius:10px; padding:10px 13px; font-size:13px; margin-bottom:10px}
+  .note.warn{background:var(--warn-bg); color:var(--warn)}
+  .note.err{background:var(--err-bg); color:var(--err)}
+  .empty{color:var(--muted); font-size:14px; text-align:center; padding:40px 10px}
+  .disclaimer{margin-top:26px; font-size:12.5px; color:var(--muted); border-top:1px solid var(--line); padding-top:16px}
+  .hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>AI EEG Reader</h1>
+    <p class="sub">Paste a raw EEG sample recording. The model runs a spectral decomposition, extracts the
+    delta / theta / alpha / beta / gamma band powers, and infers the person's mood at the time of recording.</p>
+  </header>
+
+  <div class="grid">
+    <!-- ---------------- INPUT ---------------- -->
+    <section class="card">
+      <h2>Sample data</h2>
+
+      <div class="row">
+        <div>
+          <label for="fs">Sampling rate (Hz)</label>
+          <input id="fs" type="number" value="256" min="32" max="20000" step="1">
+        </div>
+        <div>
+          <label for="mode">Channels</label>
+          <select id="mode">
+            <option value="single">Single channel</option>
+            <option value="dual">Dual — frontal left, right</option>
+          </select>
+        </div>
+      </div>
+
+      <label for="data">EEG samples (µV)</label>
+      <textarea id="data" spellcheck="false"
+        placeholder="12.4, -3.1, 8.7, 15.2, ...&#10;&#10;Numbers separated by commas, spaces or newlines.&#10;In dual-channel mode use one 'left, right' pair per line."></textarea>
+      <p class="hint" id="count">0 values detected</p>
+
+      <p class="hint" style="margin-top:14px"><strong>Load a demo recording:</strong></p>
+      <div class="chips">
+        <button class="ghost" data-demo="calm">Eyes closed, resting</button>
+        <button class="ghost" data-demo="stress">Mental arithmetic</button>
+        <button class="ghost" data-demo="drowsy">Falling asleep</button>
+        <button class="ghost" data-demo="happy">Pleasant music (dual)</button>
+      </div>
+
+      <div class="actions">
+        <button id="go">Read mood</button>
+        <button class="ghost" id="clear">Clear</button>
+        <span class="count" id="status"></span>
+      </div>
+    </section>
+
+    <!-- ---------------- OUTPUT ---------------- -->
+    <section class="card">
+      <h2>Reading</h2>
+      <div id="empty" class="empty">Paste samples or load a demo, then press <strong>Read mood</strong>.</div>
+      <div id="errbox"></div>
+
+      <div id="out" class="hidden">
+        <div id="notes"></div>
+
+        <div class="mood">
+          <div class="emoji" id="emoji">🧠</div>
+          <div>
+            <div class="mood-name" id="moodName">—</div>
+            <div class="mood-sub" id="moodSub"></div>
+          </div>
+        </div>
+        <p class="explain" id="explain"></p>
+
+        <div class="mrow">
+          <div class="top"><b>Confidence</b><span id="confVal"></span></div>
+          <div class="meter"><i id="confBar" style="width:0%"></i></div>
+        </div>
+        <div class="mrow">
+          <div class="top"><b>Arousal</b><span id="arVal"></span></div>
+          <div class="meter"><i id="arBar" style="width:0%"></i></div>
+        </div>
+        <div class="mrow" style="margin-bottom:22px">
+          <div class="top"><b>Valence</b><span id="vaVal"></span></div>
+          <div class="meter"><i id="vaBar" style="width:0%"></i></div>
+        </div>
+
+        <h2>Band power (relative)</h2>
+        <div id="bands"></div>
+
+        <h2 style="margin-top:20px">Detail</h2>
+        <table><tbody id="detail"></tbody></table>
+      </div>
+    </section>
+  </div>
+
+  <p class="disclaimer"><strong>Not a medical device.</strong> Mood is inferred from band-power heuristics
+  drawn from the affective-computing literature (arousal from the beta+gamma / alpha+theta ratio, valence from
+  frontal alpha asymmetry). These correlate with affect at the group level; a single short recording from one
+  person is indicative, not diagnostic. Single-channel input cannot measure asymmetry, so its valence estimate
+  is explicitly a weak proxy.</p>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const BAND_COLOR = {delta:'--delta', theta:'--theta', alpha:'--alpha', beta:'--beta', gamma:'--gamma'};
+const BAND_HZ = {delta:'0.5–4 Hz', theta:'4–8 Hz', alpha:'8–13 Hz', beta:'13–30 Hz', gamma:'30–45 Hz'};
+
+/* ---------- live sample counter ---------- */
+function countValues(){
+  const txt = $('data').value.split('\n')
+    .filter(l => !/^\s*(#|\/\/)/.test(l)).join('\n');
+  const m = txt.match(/[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+  const n = m ? m.length : 0;
+  const fs = parseFloat($('fs').value) || 0;
+  const dual = $('mode').value === 'dual';
+  const perCh = dual ? n/2 : n;
+  const secs = fs > 0 ? (perCh/fs) : 0;
+  $('count').textContent = n === 0 ? '0 values detected'
+    : `${n.toLocaleString()} values detected · ≈${secs.toFixed(2)}s per channel`;
+}
+$('data').addEventListener('input', countValues);
+$('fs').addEventListener('input', countValues);
+$('mode').addEventListener('change', countValues);
+
+/* ---------- demo signal synthesis ---------- */
+function noise(){ // Box-Muller
+  let u = 0, v = 0;
+  while(u === 0) u = Math.random();
+  while(v === 0) v = Math.random();
+  return Math.sqrt(-2*Math.log(u)) * Math.cos(2*Math.PI*v);
+}
+function synth(comps, fs, secs, noiseAmp){
+  const n = Math.round(fs*secs), out = [];
+  const phases = comps.map(() => Math.random()*2*Math.PI);
+  for(let i=0;i<n;i++){
+    const t = i/fs;
+    let v = 0;
+    comps.forEach(([f,a], k) => { v += a*Math.sin(2*Math.PI*f*t + phases[k]); });
+    out.push(+(v + noise()*noiseAmp).toFixed(2));
+  }
+  return out;
+}
+const DEMOS = {
+  calm:   {fs:256, dual:false, c:[[10,22],[9.3,14],[11,9],[4,4],[20,2.5],[2,3]], noise:2.5},
+  stress: {fs:256, dual:false, c:[[18,14],[24,11],[31,7],[38,5],[10,3],[6,3]],   noise:3.0},
+  drowsy: {fs:256, dual:false, c:[[2,30],[3.2,22],[6,16],[7,11],[10,3],[18,1]],  noise:3.0},
+  happy:  {fs:256, dual:true,
+           left: [[18,16],[24,12],[31,6],[10,5],[6,3]],
+           right:[[18,13],[24,9],[31,5],[10,17],[9.4,11],[6,3]], noise:2.5},
+};
+document.querySelectorAll('[data-demo]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    const d = DEMOS[btn.dataset.demo];
+    $('fs').value = d.fs;
+    $('mode').value = d.dual ? 'dual' : 'single';
+    if(d.dual){
+      const L = synth(d.left, d.fs, 8, d.noise), R = synth(d.right, d.fs, 8, d.noise);
+      $('data').value = L.map((v,i) => `${v}, ${R[i]}`).join('\n');
+    } else {
+      const s = synth(d.c, d.fs, 8, d.noise);
+      const lines = [];
+      for(let i=0;i<s.length;i+=16) lines.push(s.slice(i,i+16).join(', '));
+      $('data').value = lines.join('\n');
+    }
+    countValues();
+    $('status').textContent = 'Demo loaded.';
+  });
+});
+
+$('clear').addEventListener('click', () => {
+  $('data').value = ''; countValues();
+  $('out').classList.add('hidden'); $('empty').classList.remove('hidden');
+  $('errbox').innerHTML = ''; $('status').textContent = '';
+});
+
+/* ---------- analyze ---------- */
+function pct(x){ return Math.round(x*100); }
+
+async function analyze(){
+  const body = {
+    data: $('data').value,
+    fs: parseFloat($('fs').value),
+    dual: $('mode').value === 'dual'
+  };
+  $('errbox').innerHTML = '';
+  $('go').disabled = true;
+  $('status').textContent = 'Analyzing…';
+  try{
+    const res = await fetch('/api/analyze', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+    const j = await res.json();
+    if(!res.ok){ throw new Error(j.error || `Server returned ${res.status}`); }
+    render(j);
+    $('status').textContent = '';
+  }catch(err){
+    $('out').classList.add('hidden');
+    $('empty').classList.remove('hidden');
+    $('errbox').innerHTML = `<div class="note err">${escapeHtml(err.message)}</div>`;
+    $('status').textContent = '';
+  }finally{
+    $('go').disabled = false;
+  }
+}
+$('go').addEventListener('click', analyze);
+
+function escapeHtml(s){
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function render(r){
+  $('empty').classList.add('hidden');
+  $('out').classList.remove('hidden');
+
+  $('emoji').textContent = r.emoji;
+  $('moodName').textContent = r.mood;
+  $('moodSub').textContent =
+    `${r.signal.duration_s}s · ${r.signal.channels} channel${r.signal.channels>1?'s':''} · ${r.signal.sampling_rate} Hz · ${r.dominant_band} dominant`;
+  $('explain').textContent = r.explanation;
+
+  $('confVal').textContent = pct(r.confidence) + '%';
+  $('confBar').style.width = pct(r.confidence) + '%';
+  $('arVal').textContent = `${pct(r.axes.arousal)}% · ${r.axes.arousal >= .5 ? 'activated' : 'subdued'}`;
+  $('arBar').style.width = pct(r.axes.arousal) + '%';
+  $('vaVal').textContent = `${pct(r.axes.valence)}% · ${r.axes.valence >= .5 ? 'positive' : 'negative'}`;
+  $('vaBar').style.width = pct(r.axes.valence) + '%';
+
+  const maxBand = Math.max(...Object.values(r.bands));
+  $('bands').innerHTML = Object.entries(r.bands).map(([name, v]) => `
+    <div class="bandrow">
+      <div><span class="dot" style="background:var(${BAND_COLOR[name]})"></span>${name}</div>
+      <div class="bar"><i style="width:${maxBand>0 ? (v/maxBand*100) : 0}%; background:var(${BAND_COLOR[name]})"></i></div>
+      <div class="val">${pct(v)}%</div>
+    </div>`).join('');
+
+  const faa = r.metrics.frontal_alpha_asymmetry;
+  const rows = [
+    ['Engagement (β / α+θ)', r.metrics.engagement.toFixed(2)],
+    ['Relaxation index', pct(r.metrics.relaxation) + '%'],
+    ['Drowsiness index', pct(r.metrics.drowsiness) + '%'],
+    ['Arousal ratio (β+γ / α+θ)', r.metrics.arousal_ratio.toFixed(2)],
+    ['Frontal alpha asymmetry', faa === null ? 'n/a — needs 2 channels' : faa.toFixed(3)],
+    ['Valence basis', r.valence_basis],
+    ['Samples analyzed', r.signal.samples.toLocaleString()],
+    ['Signal quality', pct(r.signal.quality) + '%'],
+  ];
+  $('detail').innerHTML = rows.map(([k,v]) =>
+    `<tr><td>${escapeHtml(k)}</td><td>${escapeHtml(v)}</td></tr>`).join('');
+
+  $('notes').innerHTML = (r.warnings || []).map(w =>
+    `<div class="note warn">${escapeHtml(w)}</div>`).join('');
+}
+
+countValues();
+</script>
+</body>
+</html>
