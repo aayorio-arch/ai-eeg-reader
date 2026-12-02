@@ -78,6 +78,33 @@ measured from *frontal alpha asymmetry*, which needs a left and a right frontal
 electrode. With one channel the app falls back to a weak alpha-dominance proxy
 and says so in the output.
 
+## Calibrating to a person (baseline)
+
+General thresholds work poorly across people: resting alpha varies several-fold
+between individuals, so the same reading can mean "relaxed" for one person and
+"normal" for another. A **baseline** fixes that by judging every reading
+against that person's own resting EEG.
+
+1. Record **60 seconds or more** of the person sitting quietly, **eyes open**,
+   with the same headset you'll use later.
+2. Load it (paste or EDF), open **Save the current input as a baseline**, give
+   it a name and save.
+3. Load any later recording of that person, choose the baseline under
+   **Compare against a baseline**, and press **Read mood**.
+
+Baselines are saved in `profiles.json` next to `server.py` (kept out of git),
+so they survive restarts. An EDF baseline stores every EEG channel, so later
+readings can use all channels, one channel, or a frontal pair. Use the same
+channels as the baseline — the app tells you if you don't.
+
+**How it judges change.** The baseline is cut into overlapping 10-second
+chunks to measure how much this person's EEG naturally wanders at rest. Each
+new reading is scored as a z-score against that wandering: changes within
+±2 SD count as **no change** (→ *Neutral / Baseline*); beyond that, the score
+grows with the size of the change. The explanation then states the actual
+changes, e.g. *"More settled than their own resting baseline: alpha +36%,
+beta/alpha −39%."*
+
 ## How the reading works
 
 ```
@@ -102,8 +129,14 @@ electrodes just above the eyes. The mood features renormalize over theta–gamma
 so that artifact can't masquerade as drowsiness, and the app warns when delta
 is suspiciously large.
 
-**Arousal** — how activated the person is — from the ratio of fast to slow
-rhythms, `(beta + gamma) / (alpha + theta)`, squashed to 0–1.
+**Arousal** — how activated the person is — from the Ramírez arousal index,
+`beta / alpha`. Theta is deliberately left out: eye movements leak into 4–8 Hz
+too, and on real eyes-open data that contamination made closing the eyes look
+*more* aroused.
+
+**Blink-resistant spectrum.** Power spectra are combined across ~2-second
+segments with the **median** rather than the mean, so brief blink and movement
+bursts barely register.
 
 **Valence** — how pleasant the state is. With a left/right frontal pair it is
 mainly frontal alpha asymmetry, `ln(alpha_right) − ln(alpha_left)`: less alpha
@@ -124,9 +157,14 @@ slow-wave activity dominates:
 | **Positive**   | Calm / Relaxed 😌 | Excited / Happy 😄    |
 | **Negative**   | Bored / Flat 😐   | Stressed / Anxious 😣 |
 
-Plus **Drowsy 😴** when theta takes over from alpha and beta, and
-**Neutral / Resting 😶** when the reading sits near the middle of the grid with
-no real lean — common for an awake person at rest with eyes open.
+High-arousal labels require arousal to be clearly raised (above 0.55), not
+merely tied at the midpoint.
+
+Plus **Drowsy 😴** when theta takes over from alpha and beta,
+**Alert / Focused 🧐** when arousal is clearly up with no positive or negative
+lean, and **Neutral 😶** when there's no real lean at all (*Neutral / Resting*
+without a baseline, *Neutral / Baseline* when the reading matches the person's
+baseline).
 
 **Confidence** combines how far the point sits from the undecided center of that
 grid, a signal-quality score (length, clipping, outliers, sample rate), and a
@@ -143,6 +181,7 @@ bands, and sample rates too low to see gamma.
 | `server.py` | HTTP server, routes, request validation |
 | `eeg.py` | parsing, FFT, band powers, mood model — the whole engine |
 | `edf.py` | EDF / EDF+ / BDF reader (and a small writer used for the demo) |
+| `profiles.json` | your saved baselines (created on first save, not in git) |
 | `index.html` | the UI (one file, no build step, no dependencies) |
 | `selftest.py` | one-command PASS/FAIL test |
 | `samples/` | four pasted-number recordings and a demo EDF file |
@@ -165,26 +204,43 @@ curl -s localhost:8000/api/analyze \
 
 ## Tested on real EEG
 
-Checked against PhysioNet's [EEG Motor Movement/Imagery
-dataset](https://physionet.org/content/eegmmidb/1.0.0/) (64 channels, 160 Hz),
-using each subject's 1-minute resting baselines with eyes open (R01) and eyes
-closed (R02), all channels averaged, for subjects S001–S006:
+Checked against two public PhysioNet datasets:
 
-| | Result |
-|---|---|
-| Eyes-closed recording shows more alpha than eyes-open | **6 / 6** |
-| Eyes-closed recording reads as more relaxed than eyes-open | **6 / 6** |
-| Eyes-closed recording labelled **Calm / Relaxed** | 4 / 6 |
-| Eyes-open recording misread as **Drowsy** | 1 / 6 |
+- [EEG Motor Movement/Imagery](https://physionet.org/content/eegmmidb/1.0.0/)
+  (64 channels, 160 Hz): each person's 1-minute rest with **eyes open** (R01)
+  and **eyes closed** (R02).
+- [EEG During Mental Arithmetic](https://physionet.org/content/eegmat/1.0.0/)
+  (19 channels, 500 Hz): **rest** vs. **serial subtraction**, eyes closed in
+  both.
 
-So the model reliably tracks the *direction* of a state change within a
-person, but its *absolute* label varies between people: two of the six barely
-produce alpha even with eyes closed, which some people simply don't. A
-per-person baseline (a calibration recording to compare against) is the
-standard fix and isn't implemented yet.
+The model was tuned on a development set (S001–S006, Subject00–05) and then
+run **once**, unchanged, on held-out people it had never seen (S007–S012,
+Subject06–11). All channels averaged unless noted; baselines are each person's
+own rest recording.
 
-These recordings are not included in the repo; download any `S0xxR01.edf` /
-`S0xxR02.edf` from PhysioNet and upload it to try the same thing.
+| Check | Dev | Held-out |
+|---|---|---|
+| Eyes closed → *Calm / Relaxed*, **no baseline** | 4/6 | 4/6 |
+| Eyes closed → *Calm / Relaxed*, **with baseline** | 6/6 | **5/6** |
+| Eyes closed → *Calm / Relaxed*, with baseline, F3/F4 only | 4/6 | 4/6 |
+| False alarm check: two halves of the same eyes-open minute → *Neutral* | 6/6 | **6/6** |
+| Same, F3/F4 only | 6/6 | 5/6 |
+| Eyes open misread as *Drowsy*, no baseline | 0/6 | 0/6 |
+| Mental arithmetic → arousal above own baseline | 2/6 | 2/6 |
+
+What that means:
+
+- **The baseline clearly helps** for the big, well-established effect (eyes
+  closing raises alpha): 11/12 with a baseline vs 8/12 without.
+- **It rarely cries wolf**: 23/24 same-state comparisons were read as no change.
+- **It is weak at mild mental effort.** Silent arithmetic with eyes closed was
+  picked up as raised arousal in only 4/12 people; the rest read as *Neutral*.
+  The 2-SD dead zone is deliberately conservative — it would rather say "no
+  change" than invent one.
+- Using only two electrodes (F3/F4) is noisier than averaging all channels.
+
+The PhysioNet files aren't included in the repo; download any of them (see
+links above) and upload to try the same thing.
 
 ## Honest limits
 
@@ -192,7 +248,9 @@ This is **not a medical device** and should not be used to diagnose anything.
 
 The band-power → affect mappings it uses are real and well documented, but they
 are *group-level statistical tendencies*. Individuals differ a lot in baseline
-alpha, electrode placement changes the numbers, and a short single recording with
-no personal baseline to compare against can only be indicative. Read the output
-as "this recording looks like a high-arousal, positive-valence state", not as a
-verdict on what someone was feeling.
+alpha, electrode placement changes the numbers, and without a baseline a single
+short recording can only be indicative. A baseline makes readings much more
+reliable for that person, but it measures *change from their resting state* —
+it can tell you someone became more relaxed or more activated, not what they
+were thinking or exactly what they felt. Read the output as "this recording
+looks more settled than their baseline", not as a verdict on someone's feelings.

@@ -99,6 +99,14 @@
   .drop span{font-size:12.5px; color:var(--muted)}
   .fileinfo{font-size:13px; margin:12px 0 14px; padding:10px 12px; border-radius:9px; background:var(--panel-2); word-break:break-word}
   .fileinfo b{font-weight:650}
+  .baseline{margin-top:18px; padding-top:16px; border-top:1px solid var(--line)}
+  .bl-row{display:flex; gap:8px; align-items:center}
+  .bl-row select,.bl-row input{flex:1; min-width:0}
+  .bl-row button{flex:none}
+  details.save{margin-top:10px}
+  details.save summary{cursor:pointer; font-size:13px; font-weight:600; color:var(--accent); list-style:revert}
+  details.save .inner{margin-top:10px}
+  .pill{display:inline-block; font-size:11.5px; font-weight:650; letter-spacing:.02em; padding:2px 8px; border-radius:99px; background:var(--panel-2); border:1px solid var(--line); color:var(--muted); margin-left:6px; vertical-align:3px}
   .hidden{display:none}
 </style>
 </head>
@@ -199,6 +207,25 @@
         </div>
       </div>
 
+      <div class="baseline">
+        <label for="profileSel">Compare against a baseline <span class="pill">recommended</span></label>
+        <div class="bl-row">
+          <select id="profileSel"><option value="">None — use general population thresholds</option></select>
+          <button class="ghost" id="delProfile" type="button" disabled>Delete</button>
+        </div>
+        <p class="hint" id="profileInfo">A baseline is a short recording of the same person resting. Readings are then judged against their own normal, which is far more reliable than general thresholds.</p>
+        <details class="save" id="saveBox">
+          <summary>Save the current input as a baseline</summary>
+          <div class="inner">
+            <p class="hint" style="margin-top:0">Record <strong>60 seconds or more</strong> of the person sitting quietly with <strong>eyes open</strong>, with the same headset. Load it above (paste or EDF), give it a name, and save. Use the same channels later.</p>
+            <div class="bl-row" style="margin-top:8px">
+              <input id="profileName" maxlength="40" placeholder="Name, e.g. Alex at rest">
+              <button class="ghost" id="saveProfile" type="button">Save baseline</button>
+            </div>
+          </div>
+        </details>
+      </div>
+
       <div class="actions">
         <button id="go">Read mood</button>
         <button class="ghost" id="clear">Clear</button>
@@ -247,8 +274,9 @@
   </div>
 
   <p class="disclaimer"><strong>Not a medical device.</strong> Mood is inferred from band-power heuristics
-  drawn from the affective-computing literature (arousal from the beta+gamma / alpha+theta ratio, valence from
-  frontal alpha asymmetry; delta is excluded because in awake recordings it is mostly eye movement and drift). These correlate with affect at the group level; a single short recording from one
+  drawn from the affective-computing literature (arousal from the beta/alpha ratio, valence from frontal alpha asymmetry; delta is excluded because in awake
+  recordings it is mostly eye movement and drift). With a saved baseline, readings are judged against that person's
+  own resting EEG instead of general thresholds. These correlate with affect at the group level; a single short recording from one
   person is indicative, not diagnostic. Single-channel input cannot measure asymmetry, so its valence estimate
   is explicitly a weak proxy.</p>
 </div>
@@ -440,6 +468,88 @@ function edfRequest(){
   return body;
 }
 
+/* ---------- baseline profiles ---------- */
+let profiles = [];
+const PREF_KEY = 'aieeg.profile';
+function prefGet(){ try { return localStorage.getItem(PREF_KEY) || ''; } catch(e) { return ''; } }
+function prefSet(v){ try { localStorage.setItem(PREF_KEY, v); } catch(e) {} }
+
+async function loadProfiles(select){
+  try{
+    const res = await fetch('/api/profiles');
+    profiles = (await res.json()).profiles || [];
+  }catch(e){ profiles = []; }
+  const want = select !== undefined ? select : prefGet();
+  $('profileSel').innerHTML = '<option value="">None — use general population thresholds</option>' +
+    profiles.map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p.name)}</option>`).join('');
+  $('profileSel').value = profiles.some(p => p.name === want) ? want : '';
+  showProfile();
+}
+
+function showProfile(){
+  const name = $('profileSel').value;
+  prefSet(name);
+  $('delProfile').disabled = !name;
+  const p = profiles.find(x => x.name === name);
+  if(!p){
+    $('profileInfo').textContent = 'A baseline is a short recording of the same person resting. Readings are then judged against their own normal, which is far more reliable than general thresholds.';
+    return;
+  }
+  const when = p.created ? new Date(p.created).toLocaleString() : '';
+  const chans = p.channels.length > 8 ? `${p.channels.length} channels` : p.channels.join(', ');
+  $('profileInfo').textContent =
+    `${fmtDur(p.duration_s)} baseline · ${chans} · saved ${when}` +
+    (p.variation_measured ? '' : ' · too short to measure natural variation');
+}
+$('profileSel').addEventListener('change', showProfile);
+
+$('saveProfile').addEventListener('click', async () => {
+  const name = $('profileName').value.trim();
+  $('errbox').innerHTML = '';
+  if(!name){ $('profileName').focus(); return; }
+  if(profiles.some(p => p.name === name) && !confirm(`Replace the existing baseline "${name}"?`)) return;
+  let body;
+  try{
+    if(activeTab === 'edf'){
+      if(!edf) throw new Error('Load the baseline EDF file above first.');
+      body = {kind:'edf', name, file: edf.b64, filename: edf.name,
+              start: parseFloat($('edfStart').value) || 0};
+      const len = parseFloat($('edfLen').value);
+      if(len > 0) body.length = len;
+    } else {
+      body = {kind:'paste', name, data: $('data').value,
+              fs: parseFloat($('fs').value), dual: $('mode').value === 'dual'};
+    }
+    $('saveProfile').disabled = true;
+    $('status').textContent = 'Saving baseline…';
+    const j = await postJSON('/api/profiles/create', body);
+    await loadProfiles(j.profile.name);
+    $('profileName').value = '';
+    $('saveBox').open = false;
+    $('status').textContent = `Baseline "${j.profile.name}" saved and selected.`;
+    if(j.profile.warnings && j.profile.warnings.length){
+      $('errbox').innerHTML = j.profile.warnings.map(w => `<div class="note warn">${escapeHtml(w)}</div>`).join('');
+    }
+  }catch(err){
+    $('errbox').innerHTML = `<div class="note err">${escapeHtml(err.message)}</div>`;
+    $('status').textContent = '';
+  }finally{
+    $('saveProfile').disabled = false;
+  }
+});
+
+$('delProfile').addEventListener('click', async () => {
+  const name = $('profileSel').value;
+  if(!name || !confirm(`Delete the baseline "${name}"? This can't be undone.`)) return;
+  try{
+    await postJSON('/api/profiles/delete', {name});
+    await loadProfiles('');
+    $('status').textContent = `Deleted "${name}".`;
+  }catch(err){
+    $('errbox').innerHTML = `<div class="note err">${escapeHtml(err.message)}</div>`;
+  }
+});
+
 /* ---------- analyze ---------- */
 function pct(x){ return Math.round(x*100); }
 
@@ -448,12 +558,14 @@ async function analyze(){
   $('go').disabled = true;
   $('status').textContent = 'Analyzing…';
   try{
+    const profile = $('profileSel').value || undefined;
     const j = activeTab === 'edf'
-      ? await postJSON('/api/edf/analyze', edfRequest())
+      ? await postJSON('/api/edf/analyze', Object.assign(edfRequest(), {profile}))
       : await postJSON('/api/analyze', {
           data: $('data').value,
           fs: parseFloat($('fs').value),
-          dual: $('mode').value === 'dual'
+          dual: $('mode').value === 'dual',
+          profile
         });
     render(j);
     $('status').textContent = '';
@@ -481,15 +593,21 @@ function render(r){
   const src = r.source;
   const chDesc = src && src.mode === 'average' ? `${r.signal.channels} channels averaged`
     : `${r.signal.channels} channel${r.signal.channels>1?'s':''}`;
-  $('moodSub').textContent =
-    `${r.signal.duration_s}s · ${chDesc} · ${r.signal.sampling_rate} Hz · ${r.dominant_band} dominant`;
+  $('moodSub').textContent = (r.baseline ? `vs. baseline "${r.baseline.name}" · ` : '') +
+    `${r.signal.duration_s}s · ${chDesc} · ${r.signal.sampling_rate} Hz`;
   $('explain').textContent = r.explanation;
 
   $('confVal').textContent = pct(r.confidence) + '%';
   $('confBar').style.width = pct(r.confidence) + '%';
-  $('arVal').textContent = `${pct(r.axes.arousal)}% · ${r.axes.arousal >= .5 ? 'activated' : 'subdued'}`;
+  const B = r.baseline;
+  const rel = (v, up, down) => Math.abs(v - .5) < .03 ? 'same as baseline' : (v > .5 ? up : down);
+  $('arVal').textContent = B
+    ? `${pct(r.axes.arousal)}% · ${rel(r.axes.arousal, 'above baseline', 'below baseline')}`
+    : `${pct(r.axes.arousal)}% · ${r.axes.arousal >= .5 ? 'activated' : 'subdued'}`;
   $('arBar').style.width = pct(r.axes.arousal) + '%';
-  $('vaVal').textContent = `${pct(r.axes.valence)}% · ${r.axes.valence >= .5 ? 'positive' : 'negative'}`;
+  $('vaVal').textContent = B
+    ? `${pct(r.axes.valence)}% · ${rel(r.axes.valence, 'more positive', 'more negative')}`
+    : `${pct(r.axes.valence)}% · ${r.axes.valence >= .5 ? 'positive' : 'negative'}`;
   $('vaBar').style.width = pct(r.axes.valence) + '%';
 
   const maxBand = Math.max(...Object.values(r.bands));
@@ -501,11 +619,19 @@ function render(r){
     </div>`).join('');
 
   const faa = r.metrics.frontal_alpha_asymmetry;
+  const sp = v => v + 1 >= 100 ? 'over ×100' : v + 1 >= 2 ? '×' + (v + 1).toFixed(1) : (v >= 0 ? '+' : '−') + Math.abs(Math.round(v * 100)) + '%';
   const rows = [
+    ...(B ? [
+      ['Baseline', `${B.name} · ${fmtDur(B.duration_s)}`],
+      ['Alpha vs. baseline', sp(B.alpha_change)],
+      ['Beta / alpha vs. baseline', sp(B.beta_alpha_change)],
+      ['Theta ratio vs. baseline', sp(B.theta_change)],
+      ...(B.faa_change !== null ? [['Asymmetry change', (B.faa_change >= 0 ? '+' : '') + B.faa_change.toFixed(3)]] : []),
+    ] : []),
     ['Engagement (β / α+θ)', r.metrics.engagement.toFixed(2)],
     ['Relaxation index', pct(r.metrics.relaxation) + '%'],
     ['Drowsiness index', pct(r.metrics.drowsiness) + '%'],
-    ['Arousal ratio (β+γ / α+θ)', r.metrics.arousal_ratio.toFixed(2)],
+    ['Arousal index (β / α)', r.metrics.arousal_ratio.toFixed(2)],
     ['Frontal alpha asymmetry', faa === null ? 'n/a — needs 2 channels' : faa.toFixed(3)],
     ['Valence basis', r.valence_basis],
     ...(src ? [
@@ -526,6 +652,7 @@ function render(r){
 }
 
 countValues();
+loadProfiles();
 </script>
 </body>
 </html>

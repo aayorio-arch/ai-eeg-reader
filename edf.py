@@ -231,7 +231,53 @@ def inspect(data):
     }
 
 
-def analyze_edf(data, dual=False, channels=None, start_s=0.0, length_s=None):
+def _names(chans):
+    """Stable per-channel names (normalized electrode label, de-duplicated)."""
+    seen, out = {}, []
+    for c in chans:
+        n = c["name"] or f"CH{c['index']}"
+        seen[n] = seen.get(n, 0) + 1
+        out.append(n if seen[n] == 1 else f"{n}#{seen[n]}")
+    return out
+
+
+def _window(rec, start_s, length_s, warnings):
+    total = rec["duration_s"]
+    start_s = max(0.0, float(start_s or 0.0))
+    if start_s >= total:
+        raise EDFError(f"Start time {start_s:g}s is past the end of the recording ({total:g}s).")
+    if length_s is None or length_s <= 0:
+        length_s = total - start_s
+    length_s = min(float(length_s), total - start_s)
+    if length_s > MAX_WINDOW_S:
+        warnings.append(
+            f"Recording is {length_s:.0f}s from the start point; analyzed the first "
+            f"{MAX_WINDOW_S:.0f}s. Set a start time to read a different moment."
+        )
+        length_s = MAX_WINDOW_S
+    return start_s, length_s
+
+
+def make_edf_profile(data, start_s=0.0, length_s=None, filename=""):
+    """Baseline profile from an EDF: band powers for every EEG channel at the
+    file's main sampling rate, so any later channel choice can be compared."""
+    import eeg
+
+    rec = read_edf(data)
+    sel = default_selection(rec["channels"])
+    if not sel["eeg"]:
+        raise EDFError("This file has no EEG channels to build a baseline from.")
+    warnings = list(rec["warnings"])
+    start_s, length_s = _window(rec, start_s, length_s, warnings)
+    names = _names(rec["channels"])
+    idxs = sel["eeg"]
+    signals = [rec["channel"](i, start_s, length_s) for i in idxs]
+    src = f"{filename or rec['format'] + ' file'} · {start_s:g}–{start_s + length_s:g}s · {len(idxs)} channels"
+    return eeg.make_profile(signals, sel["fs"], [names[i] for i in idxs], source=src, warnings=warnings)
+
+
+def analyze_edf(data, dual=False, channels=None, start_s=0.0, length_s=None,
+                baseline=None, baseline_name=None):
     """Read an EDF/BDF file and run the mood engine on it.
 
     dual=False: `channels` is a list of indices to average (None = all EEG).
@@ -272,21 +318,13 @@ def analyze_edf(data, dual=False, channels=None, start_s=0.0, length_s=None):
     fs = rates.pop()
 
     total = rec["duration_s"]
-    start_s = max(0.0, float(start_s or 0.0))
-    if start_s >= total:
-        raise EDFError(f"Start time {start_s:g}s is past the end of the recording ({total:g}s).")
-    if length_s is None or length_s <= 0:
-        length_s = total - start_s
-    length_s = min(float(length_s), total - start_s)
-    if length_s > MAX_WINDOW_S:
-        warnings.append(
-            f"Recording is {length_s:.0f}s from the start point; analyzed the first "
-            f"{MAX_WINDOW_S:.0f}s. Set a start time to read a different moment."
-        )
-        length_s = MAX_WINDOW_S
+    start_s, length_s = _window(rec, start_s, length_s, warnings)
 
     signals = [rec["channel"](i, start_s, length_s) for i in idxs]
-    result = eeg.analyze_channels(signals, fs, dual=dual, warnings=warnings)
+    names = _names(chans)
+    result = eeg.analyze_channels(signals, fs, dual=dual, warnings=warnings,
+                                  names=[names[i] for i in idxs],
+                                  baseline=baseline, baseline_name=baseline_name)
     result["source"] = {
         "format": rec["format"],
         "recording_start": rec["start"],

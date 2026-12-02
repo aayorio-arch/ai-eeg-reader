@@ -66,6 +66,13 @@ def run_engine():
                                  start_s=opt["start"], length_s=opt["length"])
         passed &= check(label, result["mood"], expected, result["confidence"])
 
+    # Baseline mode: calm half as the baseline.
+    prof = edf.make_edf_profile(edf_bytes, 30, 30)
+    same = edf.analyze_edf(edf_bytes, start_s=30, length_s=30, baseline=prof)
+    passed &= check("baseline: same as baseline", same["mood"], "Neutral / Baseline", same["confidence"])
+    moved = edf.analyze_edf(edf_bytes, start_s=0, length_s=30, baseline=prof)
+    passed &= check("baseline: stress vs calm", moved["mood"], "Stressed / Anxious", moved["confidence"])
+
     # Garbage must be rejected, not scored (raw EDF bytes pasted as text).
     try:
         eeg.analyze(edf_bytes.decode("latin-1"), fs=FS)
@@ -115,6 +122,28 @@ def run_server(port):
             passed = False
             continue
         passed &= check(label, result["mood"], expected, result["confidence"])
+
+    # Baseline profiles over HTTP: create a temporary one, use it, delete it.
+    tmp_name = f"selftest-{os.getpid()}"
+
+    def call(path, obj):
+        req = urllib.request.Request(base + path, data=json.dumps(obj).encode(),
+                                     headers={"Content-Type": "application/json"})
+        return json.load(urllib.request.urlopen(req, timeout=60))
+
+    try:
+        call("/api/profiles/create", {"kind": "edf", "name": tmp_name, "file": b64,
+                                      "start": 30, "length": 30})
+        r = call("/api/edf/analyze", {"file": b64, "start": 0, "length": 30, "profile": tmp_name})
+        passed &= check("baseline profile via API", r["mood"], "Stressed / Anxious", r["confidence"])
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        print(f"  [FAIL] {'baseline profile via API':26s} -> {exc}")
+        passed = False
+    finally:
+        try:
+            call("/api/profiles/delete", {"name": tmp_name})
+        except (urllib.error.URLError, OSError, ValueError):
+            pass
 
     # The homepage itself should load.
     try:
