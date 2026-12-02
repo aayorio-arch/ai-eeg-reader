@@ -3,8 +3,9 @@
 
     python3 selftest.py
 
-1. Runs the mood engine directly on every recording in samples/ and checks
-   each one gets the expected mood.
+1. Runs the mood engine directly on every recording in samples/ (pasted-number
+   CSVs and the demo EDF file) and checks each gets the expected mood, and that
+   non-numeric input is rejected rather than scored.
 2. If the website is running on localhost:8000 (or --port), sends the same
    recordings through the real HTTP API and checks those too.
 
@@ -12,6 +13,7 @@ Exit code 0 = everything passed, 1 = something failed.
 """
 
 import argparse
+import base64
 import json
 import os
 import sys
@@ -21,6 +23,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import eeg  # noqa: E402
+import edf  # noqa: E402
 
 # file name -> (dual channel?, expected mood)
 CASES = {
@@ -30,6 +33,14 @@ CASES = {
     "happy_dual_channel.csv": (True, "Excited / Happy"),
 }
 FS = 256.0
+
+EDF_FILE = "demo_stress_then_calm.edf"
+# (description, request options, expected mood)
+EDF_CASES = [
+    ("EDF 0-30s, all channels", {"start": 0, "length": 30}, "Stressed / Anxious"),
+    ("EDF 30-60s, all channels", {"start": 30, "length": 30}, "Calm / Relaxed"),
+    ("EDF 30-60s, F3/F4 pair", {"start": 30, "length": 30, "dual": True}, "Calm / Relaxed"),
+]
 
 
 def check(label, got, expected, conf):
@@ -47,6 +58,21 @@ def run_engine():
         with open(path) as fh:
             result = eeg.analyze(fh.read(), fs=FS, dual=dual)
         passed &= check(name, result["mood"], expected, result["confidence"])
+
+    with open(os.path.join(HERE, "samples", EDF_FILE), "rb") as fh:
+        edf_bytes = fh.read()
+    for label, opt, expected in EDF_CASES:
+        result = edf.analyze_edf(edf_bytes, dual=opt.get("dual", False),
+                                 start_s=opt["start"], length_s=opt["length"])
+        passed &= check(label, result["mood"], expected, result["confidence"])
+
+    # Garbage must be rejected, not scored (raw EDF bytes pasted as text).
+    try:
+        eeg.analyze(edf_bytes.decode("latin-1"), fs=FS)
+        print(f"  [FAIL] {'rejects non-numeric input':26s} -> it produced a mood from garbage")
+        passed = False
+    except ValueError:
+        print(f"  [PASS] {'rejects non-numeric input':26s}")
     return passed
 
 
@@ -74,6 +100,21 @@ def run_server(port):
             passed = False
             continue
         passed &= check(name, result["mood"], expected, result["confidence"])
+
+    with open(os.path.join(HERE, "samples", EDF_FILE), "rb") as fh:
+        b64 = base64.b64encode(fh.read()).decode("ascii")
+    for label, opt, expected in EDF_CASES:
+        body = json.dumps(dict(opt, file=b64)).encode()
+        req = urllib.request.Request(
+            base + "/api/edf/analyze", data=body, headers={"Content-Type": "application/json"}
+        )
+        try:
+            result = json.load(urllib.request.urlopen(req, timeout=60))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            print(f"  [FAIL] {label:26s} -> request failed: {exc}")
+            passed = False
+            continue
+        passed &= check(label, result["mood"], expected, result["confidence"])
 
     # The homepage itself should load.
     try:

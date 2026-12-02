@@ -32,6 +32,35 @@ EPS = 1e-12
 _NUM = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
 
 
+def _reject_non_numeric(text):
+    """Refuse input that isn't really a list of numbers.
+
+    Without this, pasting a binary file (e.g. an EDF opened as text) still
+    contains enough stray digits to "analyze", producing a confident result
+    from noise. Allowed besides numbers: whitespace and , ; | separators.
+    """
+    head = text.lstrip()[:256]
+    if head.startswith("0       ") and ("EDF" in head or "Startdate" in head):
+        raise ValueError(
+            "This is an EDF file opened as text. Use 'Upload EDF file' instead of pasting it."
+        )
+    if "\x00" in text or "\ufffd" in text:
+        raise ValueError(
+            "This looks like binary file data, not numbers. EDF/BDF files go through "
+            "'Upload EDF file'; the paste box takes plain numbers."
+        )
+    body = re.sub(r"\s+", "", text)
+    if not body:
+        return
+    leftover = re.sub(r"[,;|]", "", _NUM.sub("", body))
+    if len(leftover) > 0.05 * len(body):
+        sample = re.sub(r"\s+", " ", leftover[:24])
+        raise ValueError(
+            f"{len(leftover) / len(body):.0%} of the input isn't numbers or separators "
+            f"(e.g. {sample!r}). Paste plain numbers only; start header lines with #."
+        )
+
+
 def parse_samples(text, dual=False):
     """Parse pasted sample data.
 
@@ -52,6 +81,7 @@ def parse_samples(text, dual=False):
     text = "\n".join(kept)
     if not text.strip():
         raise ValueError("No sample data provided.")
+    _reject_non_numeric(text)
 
     if dual:
         left, right = [], []
@@ -282,8 +312,15 @@ def _mood_label(arousal, valence, drowsiness):
         return (
             "Drowsy",
             "😴",
-            "Slow delta/theta rhythms dominate while fast activity is suppressed — "
-            "the pattern of someone sleepy, zoning out, or drifting toward sleep.",
+            "Theta has risen while alpha and beta have faded — the pattern of someone "
+            "sleepy, zoning out, or drifting toward sleep.",
+        )
+    if math.hypot(arousal - 0.5, valence - 0.5) < 0.10:
+        return (
+            "Neutral / Resting",
+            "😶",
+            "No strong lean in any direction — fast and slow rhythms are balanced and "
+            "alpha is unremarkable. Typical of an awake person at rest, eyes open.",
         )
     if arousal >= 0.5 and valence >= 0.5:
         return (
@@ -314,14 +351,32 @@ def _mood_label(arousal, valence, drowsiness):
     )
 
 
-def analyze(text, fs=256.0, dual=False):
-    """Full pipeline. Returns a JSON-serializable result dict."""
+def _check_fs(fs):
     if fs <= 0:
         raise ValueError("Sampling rate must be greater than zero.")
     if fs < 32:
         raise ValueError("Sampling rate must be at least 32 Hz for EEG band analysis.")
 
+
+def analyze(text, fs=256.0, dual=False):
+    """Pasted-text pipeline. Returns a JSON-serializable result dict."""
+    _check_fs(fs)
     channels, warnings = parse_samples(text, dual=dual)
+    return analyze_channels(channels, fs, dual=dual, warnings=warnings)
+
+
+def analyze_channels(channels, fs, dual=False, warnings=None):
+    """Core pipeline on already-parsed channels.
+
+    dual=True:  channels is [left, right]; valence from frontal alpha asymmetry.
+    dual=False: channels is one or more signals whose band powers are averaged.
+    """
+    _check_fs(fs)
+    warnings = list(warnings or [])
+    if dual and len(channels) != 2:
+        raise ValueError("Dual mode needs exactly two channels (left, right).")
+    if not channels or any(len(c) < 16 for c in channels):
+        raise ValueError("Each channel needs at least 16 samples.")
 
     per_channel = []
     for ch in channels:
@@ -335,36 +390,52 @@ def analyze(text, fs=256.0, dual=False):
     rel = {b: bp[b] / total for b in BAND_ORDER}
 
     # --- Features -------------------------------------------------------
+    # Delta (<4 Hz) in awake scalp EEG is dominated by eye movements, blinks and
+    # electrode drift, not brain state. Mood features therefore use powers
+    # renormalized over theta..gamma; delta is still shown, just not trusted.
+    fast_total = rel["theta"] + rel["alpha"] + rel["beta"] + rel["gamma"] or EPS
+    r4 = {b: rel[b] / fast_total for b in ("theta", "alpha", "beta", "gamma")}
+    if rel["delta"] > 0.5:
+        warnings.append(
+            f"Delta is {rel['delta']:.0%} of total power. In awake recordings that is "
+            "usually eye movement or electrode drift, so delta is left out of the mood features."
+        )
+
     # Arousal: fast rhythms vs. slow/idling rhythms (beta+gamma over alpha+theta).
-    arousal_ratio = (rel["beta"] + rel["gamma"]) / (rel["alpha"] + rel["theta"] + EPS)
+    arousal_ratio = (r4["beta"] + r4["gamma"]) / (r4["alpha"] + r4["theta"] + EPS)
     arousal = _logistic(1.6 * math.log((arousal_ratio + EPS) / 0.55))
 
     # Engagement (Pope's index): beta / (alpha + theta).
-    engagement = rel["beta"] / (rel["alpha"] + rel["theta"] + EPS)
+    engagement = r4["beta"] / (r4["alpha"] + r4["theta"] + EPS)
 
-    # Drowsiness: slow-wave dominance.
-    drowsy_ratio = (rel["delta"] + rel["theta"]) / (rel["alpha"] + rel["beta"] + rel["gamma"] + EPS)
-    drowsiness = _logistic(1.4 * math.log((drowsy_ratio + EPS) / 1.15))
+    # Drowsiness: theta rising while alpha and beta fall away - the classic
+    # sleep-onset marker, and far less artifact-prone than raw delta.
+    drowsy_ratio = r4["theta"] / (r4["alpha"] + r4["beta"] + EPS)
+    drowsiness = _logistic(2.0 * math.log((drowsy_ratio + EPS) / 1.0))
 
     # Relaxation: alpha dominance over fast activity.
-    relaxation = _logistic(1.5 * math.log((rel["alpha"] + EPS) / (rel["beta"] + rel["gamma"] + EPS) / 0.9))
+    relaxation = _logistic(1.5 * math.log((r4["alpha"] + EPS) / (r4["beta"] + r4["gamma"] + EPS) / 0.9))
+
+    # Alpha dominance: strong, clean alpha reads as a settled, pleasant state.
+    alpha_proxy = _logistic(5.0 * (r4["alpha"] - 0.35))
 
     # Valence.
     faa = None
-    if len(per_channel) == 2:
+    if dual:
         # Frontal alpha asymmetry: ln(alpha_right) - ln(alpha_left).
         # Less left alpha = more left-hemisphere activity = approach/positive affect.
+        # Blended with alpha dominance so a symmetric, relaxed brain doesn't sit
+        # on a coin flip between "calm" and "bored".
         a_left = per_channel[0]["alpha"] + EPS
         a_right = per_channel[1]["alpha"] + EPS
         faa = math.log(a_right) - math.log(a_left)
-        valence = _logistic(2.2 * faa)
-        valence_basis = "frontal alpha asymmetry (two channels)"
+        valence = 0.6 * _logistic(2.2 * faa) + 0.4 * alpha_proxy
+        valence_basis = "frontal alpha asymmetry + alpha dominance (two channels)"
         valence_conf = 0.85
     else:
-        # Single channel: no asymmetry available. Use alpha dominance as a weak
-        # pleasantness proxy and say plainly that it is weak.
-        valence = _logistic(5.0 * (rel["alpha"] - 0.24))
-        valence_basis = "alpha dominance proxy (single channel — weak)"
+        # No asymmetry available with one channel (or an average of many).
+        valence = alpha_proxy
+        valence_basis = "alpha dominance proxy (no left/right pair — weak)"
         valence_conf = 0.45
 
     label, emoji, blurb = _mood_label(arousal, valence, drowsiness)

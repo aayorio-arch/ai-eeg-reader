@@ -90,6 +90,15 @@
   .note.err{background:var(--err-bg); color:var(--err)}
   .empty{color:var(--muted); font-size:14px; text-align:center; padding:40px 10px}
   .disclaimer{margin-top:26px; font-size:12.5px; color:var(--muted); border-top:1px solid var(--line); padding-top:16px}
+  .tabs{display:flex; gap:4px; background:var(--panel-2); border:1px solid var(--line); border-radius:10px; padding:4px; margin-bottom:16px}
+  .tabs button{flex:1; background:transparent; color:var(--muted); font-weight:600; padding:8px 10px; font-size:13.5px; border-radius:7px}
+  .tabs button[aria-selected="true"]{background:var(--panel); color:var(--ink); box-shadow:0 1px 2px rgba(0,0,0,.12)}
+  .drop{border:1.5px dashed var(--line); border-radius:12px; padding:26px 14px; text-align:center; cursor:pointer; background:var(--panel-2); transition:border-color .15s}
+  .drop:hover,.drop.over{border-color:var(--accent)}
+  .drop strong{display:block; font-size:15px; margin-bottom:4px}
+  .drop span{font-size:12.5px; color:var(--muted)}
+  .fileinfo{font-size:13px; margin:12px 0 14px; padding:10px 12px; border-radius:9px; background:var(--panel-2); word-break:break-word}
+  .fileinfo b{font-weight:650}
   .hidden{display:none}
 </style>
 </head>
@@ -97,7 +106,7 @@
 <div class="wrap">
   <header>
     <h1>AI EEG Reader</h1>
-    <p class="sub">Paste a raw EEG sample recording. The model runs a spectral decomposition, extracts the
+    <p class="sub">Paste raw EEG samples or upload an EDF file. The model runs a spectral decomposition, extracts the
     delta / theta / alpha / beta / gamma band powers, and infers the person's mood at the time of recording.</p>
   </header>
 
@@ -105,6 +114,12 @@
     <!-- ---------------- INPUT ---------------- -->
     <section class="card">
       <h2>Sample data</h2>
+      <div class="tabs" role="tablist">
+        <button role="tab" id="tabPaste" aria-selected="true">Paste numbers</button>
+        <button role="tab" id="tabEdf" aria-selected="false">Upload EDF file</button>
+      </div>
+
+      <div id="panePaste">
 
       <div class="row">
         <div>
@@ -133,6 +148,57 @@
         <button class="ghost" data-demo="happy">Pleasant music (dual)</button>
       </div>
 
+      </div>
+
+      <div id="paneEdf" class="hidden">
+        <label class="drop" id="drop" for="edfFile">
+          <strong>Drop an EDF / BDF file here</strong>
+          <span>or click to choose · .edf, .bdf, EDF+ · read on your machine, never uploaded anywhere else</span>
+        </label>
+        <input type="file" id="edfFile" accept=".edf,.bdf,.rec,.EDF,.BDF" class="hidden">
+        <div id="edfInfo" class="fileinfo hidden"></div>
+
+        <div id="edfControls" class="hidden">
+          <div class="row">
+            <div>
+              <label for="edfMode">Channels to read</label>
+              <select id="edfMode">
+                <option value="all">Average of all EEG channels</option>
+                <option value="one">One channel</option>
+                <option value="pair">Frontal pair (left, right) — best for valence</option>
+              </select>
+            </div>
+          </div>
+          <div class="row hidden" id="rowOne">
+            <div>
+              <label for="edfOne">Channel</label>
+              <select id="edfOne"></select>
+            </div>
+          </div>
+          <div class="row hidden" id="rowPair">
+            <div>
+              <label for="edfLeft">Left (e.g. F3)</label>
+              <select id="edfLeft"></select>
+            </div>
+            <div>
+              <label for="edfRight">Right (e.g. F4)</label>
+              <select id="edfRight"></select>
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label for="edfStart">Start at (seconds)</label>
+              <input id="edfStart" type="number" min="0" step="1" value="0">
+            </div>
+            <div>
+              <label for="edfLen">Length (seconds)</label>
+              <input id="edfLen" type="number" min="1" step="1" placeholder="whole file">
+            </div>
+          </div>
+          <p class="hint" id="edfHint"></p>
+        </div>
+      </div>
+
       <div class="actions">
         <button id="go">Read mood</button>
         <button class="ghost" id="clear">Clear</button>
@@ -143,7 +209,7 @@
     <!-- ---------------- OUTPUT ---------------- -->
     <section class="card">
       <h2>Reading</h2>
-      <div id="empty" class="empty">Paste samples or load a demo, then press <strong>Read mood</strong>.</div>
+      <div id="empty" class="empty">Paste samples, load a demo, or upload an EDF file, then press <strong>Read mood</strong>.</div>
       <div id="errbox"></div>
 
       <div id="out" class="hidden">
@@ -182,7 +248,7 @@
 
   <p class="disclaimer"><strong>Not a medical device.</strong> Mood is inferred from band-power heuristics
   drawn from the affective-computing literature (arousal from the beta+gamma / alpha+theta ratio, valence from
-  frontal alpha asymmetry). These correlate with affect at the group level; a single short recording from one
+  frontal alpha asymmetry; delta is excluded because in awake recordings it is mostly eye movement and drift). These correlate with affect at the group level; a single short recording from one
   person is indicative, not diagnostic. Single-channel input cannot measure asymmetry, so its valence estimate
   is explicitly a weak proxy.</p>
 </div>
@@ -256,28 +322,139 @@ document.querySelectorAll('[data-demo]').forEach(btn => {
 
 $('clear').addEventListener('click', () => {
   $('data').value = ''; countValues();
+  edf = null; $('edfFile').value = '';
+  $('edfInfo').classList.add('hidden'); $('edfControls').classList.add('hidden');
   $('out').classList.add('hidden'); $('empty').classList.remove('hidden');
   $('errbox').innerHTML = ''; $('status').textContent = '';
 });
+
+/* ---------- tabs ---------- */
+let activeTab = 'paste';
+function setTab(t){
+  activeTab = t;
+  $('tabPaste').setAttribute('aria-selected', t === 'paste');
+  $('tabEdf').setAttribute('aria-selected', t === 'edf');
+  $('panePaste').classList.toggle('hidden', t !== 'paste');
+  $('paneEdf').classList.toggle('hidden', t !== 'edf');
+  $('status').textContent = '';
+}
+$('tabPaste').addEventListener('click', () => setTab('paste'));
+$('tabEdf').addEventListener('click', () => setTab('edf'));
+
+/* ---------- EDF upload ---------- */
+let edf = null; // {name, b64, info}
+
+function fileToBase64(file){
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',', 2)[1] || '');
+    r.onerror = () => reject(new Error('Could not read that file.'));
+    r.readAsDataURL(file);
+  });
+}
+
+async function postJSON(url, body){
+  const res = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  let j;
+  try { j = await res.json(); } catch(e) { throw new Error(`Server returned ${res.status}`); }
+  if(!res.ok) throw new Error(j.error || `Server returned ${res.status}`);
+  return j;
+}
+
+function fmtDur(s){
+  if(s < 120) return `${s.toFixed(s < 10 ? 1 : 0)}s`;
+  const m = Math.floor(s/60), r = Math.round(s%60);
+  return m < 120 ? `${m}m ${r}s` : `${Math.floor(m/60)}h ${m%60}m`;
+}
+
+function fillSelect(sel, chans, chosen){
+  sel.innerHTML = chans.map(c =>
+    `<option value="${c.index}" ${c.index === chosen ? 'selected' : ''}>${escapeHtml(c.label.trim().replace(/\.+$/, ''))} · ${c.fs} Hz${c.eeg ? '' : ' (non-EEG)'}</option>`
+  ).join('');
+}
+
+async function loadEdf(file){
+  $('errbox').innerHTML = '';
+  if(!file) return;
+  $('status').textContent = 'Reading file…';
+  try{
+    const b64 = await fileToBase64(file);
+    const info = await postJSON('/api/edf/inspect', {file: b64});
+    edf = {name: file.name, b64, info};
+    const signal = info.channels.filter(c => !c.annotation);
+    const eegCount = info.defaults.eeg.length;
+    $('edfInfo').innerHTML =
+      `<b>${escapeHtml(file.name)}</b><br>${info.format} · ${fmtDur(info.duration_s)} · ` +
+      `${signal.length} signal channel${signal.length === 1 ? '' : 's'} (${eegCount} EEG at ${info.defaults.fs} Hz)` +
+      (info.start.trim() ? ` · recorded ${escapeHtml(info.start)}` : '');
+    $('edfInfo').classList.remove('hidden');
+
+    $('edfMode').options[0].textContent = `Average of all ${eegCount} EEG channels`;
+    fillSelect($('edfOne'), signal, info.defaults.eeg[0]);
+    const pair = info.defaults.pair || [info.defaults.eeg[0], info.defaults.eeg[1] ?? info.defaults.eeg[0]];
+    fillSelect($('edfLeft'), signal, pair[0]);
+    fillSelect($('edfRight'), signal, pair[1]);
+    $('edfMode').value = info.defaults.pair ? 'pair' : 'all';
+    $('edfStart').value = 0;
+    $('edfLen').value = '';
+    $('edfLen').placeholder = info.duration_s > info.max_window_s
+      ? `first ${info.max_window_s}s (max)` : 'whole file';
+    updateEdfMode();
+    $('edfControls').classList.remove('hidden');
+    $('status').textContent = 'File loaded.';
+  }catch(err){
+    edf = null;
+    $('edfControls').classList.add('hidden');
+    $('edfInfo').classList.add('hidden');
+    $('errbox').innerHTML = `<div class="note err">${escapeHtml(err.message)}</div>`;
+    $('status').textContent = '';
+  }
+}
+
+function updateEdfMode(){
+  const m = $('edfMode').value;
+  $('rowOne').classList.toggle('hidden', m !== 'one');
+  $('rowPair').classList.toggle('hidden', m !== 'pair');
+  const hasPair = edf && edf.info.defaults.pair;
+  $('edfHint').textContent =
+    m === 'pair' ? (hasPair ? 'Using the frontal pair found in the file. Valence comes from left/right alpha asymmetry.'
+                            : 'No standard frontal pair found — choose left and right channels yourself.')
+    : m === 'all' ? 'Averages every EEG channel. Robust, but valence is only a weak alpha-based estimate.'
+    : 'Reads a single electrode. Valence is only a weak alpha-based estimate.';
+}
+$('edfMode').addEventListener('change', updateEdfMode);
+$('edfFile').addEventListener('change', e => loadEdf(e.target.files[0]));
+const drop = $('drop');
+['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) loadEdf(f); });
+
+function edfRequest(){
+  if(!edf) throw new Error('Choose an EDF file first.');
+  const m = $('edfMode').value;
+  const body = {file: edf.b64, start: parseFloat($('edfStart').value) || 0};
+  const len = parseFloat($('edfLen').value);
+  if(len > 0) body.length = len;
+  if(m === 'pair'){ body.dual = true; body.channels = [+$('edfLeft').value, +$('edfRight').value]; }
+  if(m === 'one'){ body.channels = [+$('edfOne').value]; }
+  return body;
+}
 
 /* ---------- analyze ---------- */
 function pct(x){ return Math.round(x*100); }
 
 async function analyze(){
-  const body = {
-    data: $('data').value,
-    fs: parseFloat($('fs').value),
-    dual: $('mode').value === 'dual'
-  };
   $('errbox').innerHTML = '';
   $('go').disabled = true;
   $('status').textContent = 'Analyzing…';
   try{
-    const res = await fetch('/api/analyze', {
-      method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)
-    });
-    const j = await res.json();
-    if(!res.ok){ throw new Error(j.error || `Server returned ${res.status}`); }
+    const j = activeTab === 'edf'
+      ? await postJSON('/api/edf/analyze', edfRequest())
+      : await postJSON('/api/analyze', {
+          data: $('data').value,
+          fs: parseFloat($('fs').value),
+          dual: $('mode').value === 'dual'
+        });
     render(j);
     $('status').textContent = '';
   }catch(err){
@@ -301,8 +478,11 @@ function render(r){
 
   $('emoji').textContent = r.emoji;
   $('moodName').textContent = r.mood;
+  const src = r.source;
+  const chDesc = src && src.mode === 'average' ? `${r.signal.channels} channels averaged`
+    : `${r.signal.channels} channel${r.signal.channels>1?'s':''}`;
   $('moodSub').textContent =
-    `${r.signal.duration_s}s · ${r.signal.channels} channel${r.signal.channels>1?'s':''} · ${r.signal.sampling_rate} Hz · ${r.dominant_band} dominant`;
+    `${r.signal.duration_s}s · ${chDesc} · ${r.signal.sampling_rate} Hz · ${r.dominant_band} dominant`;
   $('explain').textContent = r.explanation;
 
   $('confVal').textContent = pct(r.confidence) + '%';
@@ -328,7 +508,14 @@ function render(r){
     ['Arousal ratio (β+γ / α+θ)', r.metrics.arousal_ratio.toFixed(2)],
     ['Frontal alpha asymmetry', faa === null ? 'n/a — needs 2 channels' : faa.toFixed(3)],
     ['Valence basis', r.valence_basis],
-    ['Samples analyzed', r.signal.samples.toLocaleString()],
+    ...(src ? [
+      ['Source', `${src.format} · ${fmtDur(src.recording_duration_s)} recording`],
+      ['Window analyzed', `${src.window[0]}s – ${src.window[1]}s`],
+      ['Channels used', src.channels_used.length > 6
+          ? `${src.channels_used.slice(0,6).join(', ')} +${src.channels_used.length-6} more`
+          : src.channels_used.join(', ')],
+    ] : []),
+    ['Samples analyzed', r.signal.samples.toLocaleString() + (src && src.channels_used.length > 1 ? ' per channel' : '')],
     ['Signal quality', pct(r.signal.quality) + '%'],
   ];
   $('detail').innerHTML = rows.map(([k,v]) =>

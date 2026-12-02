@@ -8,6 +8,8 @@ Usage:
 """
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import sys
@@ -16,9 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import eeg  # noqa: E402
+import edf  # noqa: E402
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAX_BODY = 8 * 1024 * 1024  # 8 MB of pasted samples is plenty
+MAX_BODY = 8 * 1024 * 1024        # pasted samples
+MAX_EDF_BODY = 72 * 1024 * 1024   # base64 EDF upload (~54 MB file)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -56,46 +60,97 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send(404, "Not found", "text/plain; charset=utf-8")
 
-    def do_POST(self):
-        if self.path.split("?", 1)[0] != "/api/analyze":
-            self._json(404, {"error": "Unknown endpoint."})
-            return
+    def _read_json(self, limit):
+        """Read and decode a JSON body. Returns the object, or None after
+        having already sent an error response."""
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             self._json(400, {"error": "Bad Content-Length."})
-            return
+            return None
         if length <= 0:
             self._json(400, {"error": "Empty request body."})
-            return
-        if length > MAX_BODY:
-            self._json(413, {"error": "Sample data too large (limit 8 MB)."})
-            return
-
+            return None
+        if length > limit:
+            self._json(413, {"error": f"Upload too large (limit {limit * 3 // 4 // 2**20} MB)."})
+            return None
         try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
+            return json.loads(self.rfile.read(length).decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             self._json(400, {"error": "Request body was not valid JSON."})
-            return
+            return None
 
-        data = payload.get("data", "")
-        dual = bool(payload.get("dual", False))
+    def _edf_bytes(self, payload):
+        b64 = payload.get("file", "")
+        if not isinstance(b64, str) or not b64:
+            self._json(400, {"error": "No EDF file was uploaded."})
+            return None
+        if "," in b64[:100]:  # strip a data: URL prefix if present
+            b64 = b64.split(",", 1)[1]
         try:
-            fs = float(payload.get("fs", 256))
-        except (TypeError, ValueError):
-            self._json(400, {"error": "Sampling rate must be a number."})
-            return
+            return base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError):
+            self._json(400, {"error": "Uploaded file was not valid base64."})
+            return None
 
+    def do_POST(self):
+        path = self.path.split("?", 1)[0]
+        routes = {
+            "/api/analyze": (self._post_analyze, MAX_BODY),
+            "/api/edf/inspect": (self._post_edf_inspect, MAX_EDF_BODY),
+            "/api/edf/analyze": (self._post_edf_analyze, MAX_EDF_BODY),
+        }
+        if path not in routes:
+            self._json(404, {"error": "Unknown endpoint."})
+            return
+        handler, limit = routes[path]
+        payload = self._read_json(limit)
+        if payload is None:
+            return
+        if not isinstance(payload, dict):
+            self._json(400, {"error": "Request body must be a JSON object."})
+            return
         try:
-            result = eeg.analyze(data, fs=fs, dual=dual)
-        except ValueError as exc:
+            handler(payload)
+        except ValueError as exc:  # includes edf.EDFError
             self._json(400, {"error": str(exc)})
-            return
         except Exception as exc:  # pragma: no cover - defensive
             self.log_message("analysis failed: %r", exc)
             self._json(500, {"error": "Analysis failed unexpectedly."})
-            return
 
+    def _post_analyze(self, payload):
+        try:
+            fs = float(payload.get("fs", 256))
+        except (TypeError, ValueError):
+            raise ValueError("Sampling rate must be a number.")
+        data = payload.get("data", "")
+        if not isinstance(data, str):
+            raise ValueError("Sample data must be text.")
+        self._json(200, eeg.analyze(data, fs=fs, dual=bool(payload.get("dual", False))))
+
+    def _post_edf_inspect(self, payload):
+        data = self._edf_bytes(payload)
+        if data is not None:
+            self._json(200, edf.inspect(data))
+
+    def _post_edf_analyze(self, payload):
+        data = self._edf_bytes(payload)
+        if data is None:
+            return
+        channels = payload.get("channels")
+        if channels is not None:
+            if not isinstance(channels, list) or not all(isinstance(c, int) for c in channels):
+                raise ValueError("'channels' must be a list of channel numbers.")
+        try:
+            start = float(payload.get("start") or 0)
+            length = payload.get("length")
+            length = float(length) if length not in (None, "") else None
+        except (TypeError, ValueError):
+            raise ValueError("Start and length must be numbers of seconds.")
+        result = edf.analyze_edf(
+            data, dual=bool(payload.get("dual", False)), channels=channels,
+            start_s=start, length_s=length,
+        )
         self._json(200, result)
 
 
