@@ -26,6 +26,17 @@ python3 server.py --host 0.0.0.0  # also reachable from other devices on your LA
 By default it binds to `127.0.0.1`, so the site is only reachable from your own
 machine and the EEG data you paste never leaves it.
 
+## Test it
+
+```bash
+python3 selftest.py
+```
+
+Runs every recording in `samples/` through the mood engine and checks each
+gets the expected mood. If the site is running on port 8000 it also tests the
+real HTTP API and the homepage. Prints PASS/FAIL per check and exits `0` on
+success, `1` on failure. No downloads, no setup.
+
 ## Using it
 
 1. Set the **sampling rate** of your recording (256 Hz is typical for consumer headsets).
@@ -93,6 +104,7 @@ bands, and sample rates too low to see gamma.
 | `server.py` | HTTP server, routes, request validation |
 | `eeg.py` | parsing, FFT, band powers, mood model — the whole engine |
 | `index.html` | the UI (one file, no build step, no dependencies) |
+| `selftest.py` | one-command PASS/FAIL test |
 | `samples/` | four example recordings |
 
 `eeg.py` is importable on its own if you want to script it:
